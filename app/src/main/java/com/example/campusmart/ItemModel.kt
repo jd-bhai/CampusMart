@@ -11,5 +11,7 @@ data class ItemModel(
     val sellerId: String = "",
     val sellerName: String = "",
     val sellerInfo: String = "",
-    val isSynced: Int = 1 // 1 = synced with XAMPP MySQL, 0 = saved offline waiting to sync
+    val category: String = "",
+    val location: String = "Main Campus",
+    val isSynced: Int = 1 // 1 = synced with server, 0 = saved offline waiting to sync
 )
