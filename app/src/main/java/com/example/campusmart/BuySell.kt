@@ -15,16 +15,28 @@ class BuySell : BaseActivity() {
         setScreenLayout(R.layout.activity_buy_sell)
         if (!requireLogin()) return
 
-        val listings = Repo.searchListings(this, mode = Listing.MODE_SELL, limit = 4)
-        val cardIds = intArrayOf(R.id.cardItem1, R.id.cardItem2, R.id.cardItem3, R.id.cardItem4)
-        cardIds.forEachIndexed { index, cardId ->
-            Ui.bindListingCard(findViewById(cardId), listings.getOrNull(index)) { openItem(it.id) }
-        }
+        render()
 
         findViewById<View>(R.id.ivBack).setOnClickListener { finish() }
         findViewById<View>(R.id.layoutSearch).setOnClickListener { open(Search::class.java) }
 
         wireBottomNav()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (session.isLoggedIn) {
+            render()
+            Repo.syncWithCloud(this) { render() }
+        }
+    }
+
+    private fun render() {
+        val listings = Repo.searchListings(this, mode = Listing.MODE_SELL, limit = 4)
+        val cardIds = intArrayOf(R.id.cardItem1, R.id.cardItem2, R.id.cardItem3, R.id.cardItem4)
+        cardIds.forEachIndexed { index, cardId ->
+            Ui.bindListingCard(findViewById(cardId), listings.getOrNull(index)) { openItem(it.id) }
+        }
     }
 
     private fun openItem(id: Long) {
