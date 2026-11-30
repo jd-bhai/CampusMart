@@ -102,6 +102,19 @@ class CampusDb private constructor(context: Context) :
         seedDemoData(db)
     }
 
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        if (!db.isReadOnly) {
+            ensureSyncColumns(db)
+        }
+    }
+
+    private fun ensureSyncColumns(db: SQLiteDatabase) {
+        runCatching { db.execSQL("ALTER TABLE listings ADD COLUMN server_id INTEGER NOT NULL DEFAULT 0") }
+        runCatching { db.execSQL("ALTER TABLE listings ADD COLUMN is_synced INTEGER NOT NULL DEFAULT 1") }
+        runCatching { db.execSQL("ALTER TABLE users ADD COLUMN is_synced INTEGER NOT NULL DEFAULT 1") }
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         db.execSQL("DROP TABLE IF EXISTS saved_items")
         db.execSQL("DROP TABLE IF EXISTS messages")
