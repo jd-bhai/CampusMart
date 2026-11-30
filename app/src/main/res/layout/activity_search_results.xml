@@ -89,6 +89,7 @@
             android:paddingBottom="24dp">
 
             <TextView
+                android:id="@+id/tvResultsTitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="Try these on campus"
@@ -98,6 +99,7 @@
 
             <!-- Result 1 -->
             <com.google.android.material.card.MaterialCardView
+                android:id="@+id/cardResult1"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
@@ -175,6 +177,7 @@
 
             <!-- Result 2 -->
             <com.google.android.material.card.MaterialCardView
+                android:id="@+id/cardResult2"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
@@ -252,6 +255,7 @@
 
             <!-- Result 3 -->
             <com.google.android.material.card.MaterialCardView
+                android:id="@+id/cardResult3"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
