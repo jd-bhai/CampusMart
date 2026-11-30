@@ -4,6 +4,9 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import com.example.campusmart.CampusMartRepository
+import com.example.campusmart.ItemModel
+import com.example.campusmart.UserModel
 
 /**
  * Single entry point for all data operations. Screens never touch SQLite
@@ -90,6 +93,7 @@ object Repo {
             put("batch", user.batch.trim())
             put("avatar_path", user.avatarPath)
             put("email", user.email.trim().lowercase())
+            put("is_synced", 0)
         }
         runCatching {
             db.update("users", values, "id = ?", arrayOf(user.id.toString()))
@@ -98,6 +102,9 @@ object Repo {
             values.remove("email")
             db.update("users", values, "id = ?", arrayOf(user.id.toString()))
         }
+
+        // Also sync profile to live AwardSpace MySQL database (or queue for offline sync)
+        pushUserToCloud(context, user)
     }
 
     fun changePassword(context: Context, userId: Long, newPassword: String) {
@@ -137,8 +144,14 @@ object Repo {
             put("image_paths", imagePaths.joinToString("|"))
             put("created_at", System.currentTimeMillis())
             put("active", 1)
+            put("server_id", 0)
+            put("is_synced", 0)
         }
-        return db.insert("listings", null, values)
+        val localId = db.insert("listings", null, values)
+
+        // Immediately upload to live AwardSpace PHP + MySQL if online (or keep is_synced=0 for auto-sync when online)
+        pushListingToCloud(context, localId)
+        return localId
     }
 
     fun searchListings(
@@ -420,4 +433,236 @@ object Repo {
             createdAt = cursor.getLong(cursor.getColumnIndexOrThrow("created_at"))
         )
     }
+
+    // ------------------------------------------------- cloud sync (AwardSpace PHP + MySQL)
+
+    private fun pushUserToCloud(context: Context, user: User, onDone: (() -> Unit)? = null) {
+        val cloud = CampusMartRepository(context)
+        if (!cloud.isOnline()) {
+            onDone?.invoke()
+            return
+        }
+        val base64Dp = ImageStore.fileToBase64(user.avatarPath)
+        val model = UserModel(
+            id = user.id.toInt(),
+            userid = user.email.ifBlank { "user_${user.id}" },
+            name = user.displayName,
+            rollNo = user.rollNo,
+            department = user.department,
+            university = user.university,
+            email = user.email,
+            phone = user.phone,
+            address = user.address,
+            dp = base64Dp
+        )
+        cloud.saveUserProfile(model, base64Dp) { _, synced, savedDp, _ ->
+            if (synced) {
+                val db = CampusDb.get(context).writableDatabase
+                val cv = ContentValues().apply {
+                    put("is_synced", 1)
+                    if (savedDp.isNotBlank() && (user.avatarPath.isNullOrBlank() || !user.avatarPath.startsWith("/"))) {
+                        put("avatar_path", savedDp)
+                    }
+                }
+                db.update("users", cv, "id = ?", arrayOf(user.id.toString()))
+            }
+            onDone?.invoke()
+        }
+    }
+
+    private fun pushListingToCloud(context: Context, localListingId: Long, onDone: (() -> Unit)? = null) {
+        val cloud = CampusMartRepository(context)
+        if (!cloud.isOnline()) {
+            onDone?.invoke()
+            return
+        }
+        val listing = getListing(context, localListingId) ?: run {
+            onDone?.invoke()
+            return
+        }
+        val seller = getUser(context, listing.sellerId)
+        val sellerUid = seller?.email?.takeIf { it.isNotBlank() } ?: "user_${listing.sellerId}"
+        val sellerInfo = listOf(listing.sellerUniversity, listing.sellerDepartment)
+            .filter { it.isNotBlank() }
+            .joinToString(" - ")
+            .ifBlank { "FAST NUCES" }
+
+        val base64Image = ImageStore.fileToBase64(listing.coverPath)
+        val model = ItemModel(
+            title = listing.title,
+            price = listing.price.toInt().toString(),
+            type = if (listing.isLend) "Lend" else "Sell",
+            itemCondition = listing.condition,
+            description = listing.description,
+            image = base64Image,
+            sellerId = sellerUid,
+            sellerName = listing.sellerName.ifBlank { seller?.displayName ?: "Student" },
+            sellerInfo = sellerInfo,
+            category = "General",
+            location = listing.location
+        )
+
+        cloud.postItem(model, base64Image) { _, synced, _ ->
+            if (synced) {
+                val db = CampusDb.get(context).writableDatabase
+                val cv = ContentValues().apply {
+                    put("is_synced", 1)
+                }
+                db.update("listings", cv, "id = ?", arrayOf(localListingId.toString()))
+            }
+            onDone?.invoke()
+        }
+    }
+
+    /**
+     * Full two-way Offline <-> Cloud Sync:
+     * 1. Uploads any locally created users or listings where is_synced = 0.
+     * 2. Downloads all items from AwardSpace get_items.php and merges any posts
+     *    created by other users/phones (or via Postman/phpMyAdmin) into local SQLite!
+     */
+    fun syncWithCloud(context: Context, onSynced: (() -> Unit)? = null) {
+        val cloud = CampusMartRepository(context)
+        if (!cloud.isOnline()) {
+            onSynced?.invoke()
+            return
+        }
+
+        val db = CampusDb.get(context).writableDatabase
+
+        // 1. Push any unsynced local users
+        db.rawQuery("SELECT id FROM users WHERE is_synced = 0", null).use { c ->
+            while (c.moveToNext()) {
+                val uid = c.getLong(0)
+                getUser(context, uid)?.let { pushUserToCloud(context, it) }
+            }
+        }
+
+        // 2. Push any unsynced local listings
+        val unsyncedIds = mutableListOf<Long>()
+        db.rawQuery("SELECT id FROM listings WHERE is_synced = 0", null).use { c ->
+            while (c.moveToNext()) unsyncedIds.add(c.getLong(0))
+        }
+
+        fun pullRemoteListings() {
+            cloud.getItems { remoteItems, isFromServer ->
+                if (isFromServer) {
+                    mergeRemoteItemsIntoLocalDb(context, remoteItems)
+                }
+                onSynced?.invoke()
+            }
+        }
+
+        if (unsyncedIds.isEmpty()) {
+            pullRemoteListings()
+        } else {
+            var remaining = unsyncedIds.size
+            for (localId in unsyncedIds) {
+                pushListingToCloud(context, localId) {
+                    remaining--
+                    if (remaining <= 0) pullRemoteListings()
+                }
+            }
+        }
+    }
+
+    private fun mergeRemoteItemsIntoLocalDb(context: Context, remoteItems: List<ItemModel>) {
+        val db = CampusDb.get(context).writableDatabase
+        for (remote in remoteItems) {
+            if (remote.id <= 0) continue
+
+            // Check if already exists by server_id OR matching title + price + seller
+            val alreadyExists = db.rawQuery(
+                "SELECT id, image_paths FROM listings WHERE server_id = ? OR (LOWER(title) = LOWER(?) AND CAST(price AS INTEGER) = ? AND is_synced = 1) LIMIT 1",
+                arrayOf(
+                    remote.id.toString(),
+                    remote.title.trim(),
+                    (remote.price.replace(Regex("[^0-9.]"), "").toDoubleOrNull()?.toInt() ?: 0).toString()
+                )
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    val existingId = c.getLong(0)
+                    val existingImg = c.getString(1).orEmpty()
+                    val cv = ContentValues().apply {
+                        put("server_id", remote.id)
+                        if (existingImg.isBlank() && remote.image.isNotBlank()) {
+                            put("image_paths", remote.image)
+                        }
+                    }
+                    db.update("listings", cv, "id = ?", arrayOf(existingId.toString()))
+                    true
+                } else {
+                    false
+                }
+            }
+
+            if (alreadyExists) continue
+
+            // Ensure the remote seller exists in local users table so seller profile & direct chat work!
+            val sellerLocalId = ensureRemoteSellerInLocalDb(db, remote)
+
+            val parsedPrice = remote.price.replace(Regex("[^0-9.]"), "").toDoubleOrNull() ?: 0.0
+            val mode = if (remote.type.equals("Lend", ignoreCase = true) || remote.type.equals("LEND", ignoreCase = true)) {
+                Listing.MODE_LEND
+            } else {
+                Listing.MODE_SELL
+            }
+
+            val values = ContentValues().apply {
+                put("seller_id", sellerLocalId)
+                put("title", remote.title.ifBlank { "Campus Item" })
+                put("description", remote.description)
+                put("price", parsedPrice)
+                put("mode", mode)
+                put("category", remote.category.ifBlank { "General" })
+                put("condition", remote.itemCondition.ifBlank { "Good" })
+                put("location", remote.location.ifBlank { "Main Campus" })
+                put("image_paths", remote.image)
+                put("created_at", System.currentTimeMillis() + (remote.id * 1000L))
+                put("active", 1)
+                put("server_id", remote.id)
+                put("is_synced", 1)
+            }
+            db.insert("listings", null, values)
+        }
+    }
+
+    private fun ensureRemoteSellerInLocalDb(db: SQLiteDatabase, remote: ItemModel): Long {
+        val rawSellerId = remote.sellerId.trim()
+        val sellerEmail = if (rawSellerId.contains("@")) {
+            rawSellerId.lowercase()
+        } else if (rawSellerId.isNotBlank()) {
+            "${rawSellerId.lowercase().replace(" ", "_")}@campusmart.edu"
+        } else {
+            "${remote.sellerName.trim().lowercase().replace(" ", "_").ifBlank { "student" }}@campusmart.edu"
+        }
+
+        // Check if seller already exists by email or name
+        db.rawQuery(
+            "SELECT id FROM users WHERE LOWER(email) = LOWER(?) OR (LOWER(name) = LOWER(?) AND ? != '') LIMIT 1",
+            arrayOf(sellerEmail, remote.sellerName.trim(), remote.sellerName.trim())
+        ).use { c ->
+            if (c.moveToFirst()) return c.getLong(0)
+        }
+
+        val infoParts = remote.sellerInfo.split("-", "•").map { it.trim() }.filter { it.isNotBlank() }
+        val university = infoParts.getOrNull(0) ?: "FAST NUCES"
+        val department = infoParts.getOrNull(1) ?: "Computer Science"
+
+            val cv = ContentValues().apply {
+                put("email", sellerEmail)
+                put("password_hash", CampusDb.sha256("password123"))
+                put("name", remote.sellerName.ifBlank { "CampusMart Student" })
+                put("roll_no", rawSellerId.takeIf { !it.contains("@") }.orEmpty())
+                put("department", department)
+                put("university", university)
+                put("phone", "")
+                put("address", remote.location.ifBlank { "Main Campus" })
+                put("batch", "Verified Student")
+                put("verified", 1)
+                put("created_at", System.currentTimeMillis())
+                put("is_synced", 1)
+            }
+            val inserted = db.insertWithOnConflict("users", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+            return if (inserted != -1L) inserted else 1L
+        }
 }
