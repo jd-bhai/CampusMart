@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "233894930857",
+    "project_id": "campusmart-4d4a5",
+    "storage_bucket": "campusmart-4d4a5.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:233894930857:android:b492185f3578cbd05abcb8",
+        "android_client_info": {
+          "package_name": "com.example.campusmart"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA-iwcdMWbBbP2QEXFPNLfgIWucNJCQ-tk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

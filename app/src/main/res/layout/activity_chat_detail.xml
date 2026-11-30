@@ -58,10 +58,12 @@
 
             <!-- Green Online Dot -->
             <View
+                android:id="@+id/viewOnlineDot"
                 android:layout_width="12dp"
                 android:layout_height="12dp"
                 android:layout_gravity="bottom|end"
-                android:background="@drawable/bg_online_dot" />
+                android:background="@drawable/bg_online_dot"
+                android:visibility="gone" />
         </FrameLayout>
 
         <!-- User Name & Status -->

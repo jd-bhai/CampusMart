@@ -1,7 +1,10 @@
 package com.example.campusmart
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.widget.EditText
@@ -11,6 +14,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.view.WindowInsetsCompat
+import com.example.campusmart.data.CampusDb
 import com.example.campusmart.data.ImageStore
 import com.example.campusmart.data.Message
 import com.example.campusmart.data.PhotoPicker
@@ -19,16 +23,46 @@ import com.example.campusmart.data.User
 import com.example.campusmart.ui.BaseActivity
 import com.example.campusmart.ui.Ui
 import com.google.android.material.card.MaterialCardView
+import com.google.firebase.database.ValueEventListener
 
 class ChatDetail : BaseActivity() {
 
     private var chatId: Long = 0L
     private var peerId: Long = 0L
     private var peer: User? = null
+    private var lastRenderedCount: Int = -1
+
+    private var peerOnline: Boolean = false
+    private var peerLastSeenMs: Long = 0L
 
     private lateinit var messagesContainer: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var photoPicker: PhotoPicker
+    private lateinit var tvStatus: TextView
+    private lateinit var viewOnlineDot: View
+
+    private var firebaseListener: ValueEventListener? = null
+    private var presenceListener: ValueEventListener? = null
+    private val handler = Handler(Looper.getMainLooper())
+
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            val me = currentUser()
+            val other = peer
+            if (!isFinishing && me != null && other != null) {
+                FirebaseChatManager.syncCloudMessages(this@ChatDetail, me.email, other.email) {
+                    if (!isFinishing) {
+                        val currentCount = Repo.getMessages(this@ChatDetail, chatId).size
+                        if (currentCount != lastRenderedCount) {
+                            renderMessages()
+                        }
+                    }
+                }
+                refreshPresenceText()
+                handler.postDelayed(this, 3000L)
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,6 +71,19 @@ class ChatDetail : BaseActivity() {
 
         chatId = intent.getLongExtra(EXTRA_CHAT_ID, 0L)
         peerId = intent.getLongExtra(EXTRA_PEER_ID, 0L)
+        val peerEmailExtra = intent.getStringExtra(EXTRA_PEER_EMAIL).orEmpty().trim().lowercase()
+        val peerNameExtra = intent.getStringExtra(EXTRA_PEER_NAME).orEmpty()
+
+        // If launched from a popup notification or Notifications screen via email
+        if (peerId <= 0L && peerEmailExtra.isNotBlank()) {
+            val existingPeer = Repo.findUserByEmail(this, peerEmailExtra)
+            peerId = existingPeer?.id ?: Repo.ensureUserByEmail(
+                CampusDb.get(this).writableDatabase,
+                peerEmailExtra,
+                peerNameExtra
+            )
+        }
+
         if (chatId <= 0L && peerId > 0L) {
             chatId = Repo.getOrCreateChat(this, session.userId, peerId, null)
         }
@@ -53,14 +100,29 @@ class ChatDetail : BaseActivity() {
 
         messagesContainer = findViewById(R.id.llMessages)
         scroll = findViewById(R.id.scrollViewChat)
+        tvStatus = findViewById(R.id.tvStatus)
+        viewOnlineDot = findViewById(R.id.viewOnlineDot)
 
-        findViewById<View>(R.id.ivBack).setOnClickListener { finish() }
+        findViewById<View>(R.id.ivBack).setOnClickListener {
+            if (isTaskRoot) {
+                startActivity(Intent(this, Home::class.java))
+            }
+            finish()
+        }
+
         peer?.let { user ->
             findViewById<TextView>(R.id.tvUserName).text = user.displayName
-            findViewById<TextView>(R.id.tvStatus).text = listOf(user.university, "Online")
-                .filter { it.isNotBlank() }
-                .joinToString(" • ")
+            refreshPresenceText()
             Ui.loadAvatar(findViewById(R.id.ivAvatar), user.avatarPath)
+
+            val openPeerProfile = View.OnClickListener {
+                startActivity(
+                    Intent(this, Profile::class.java)
+                        .putExtra(Profile.EXTRA_USER_ID, user.id)
+                )
+            }
+            findViewById<View>(R.id.layoutAvatar).setOnClickListener(openPeerProfile)
+            findViewById<View>(R.id.tvUserName).setOnClickListener(openPeerProfile)
         }
 
         photoPicker = PhotoPicker(this, "Send a photo") { path ->
@@ -84,14 +146,55 @@ class ChatDetail : BaseActivity() {
         renderMessages()
     }
 
+    override fun onResume() {
+        super.onResume()
+        val me = currentUser()
+        val other = peer
+        NotificationHelper.activeChatPeerEmail = other?.email
+
+        if (me != null && other != null) {
+            firebaseListener = FirebaseChatManager.attachRoomListener(this, me, other) {
+                if (!isFinishing) renderMessages()
+            }
+            presenceListener = FirebaseChatManager.attachPresenceListener(other.email) { online, lastSeen ->
+                peerOnline = online
+                peerLastSeenMs = lastSeen
+                runOnUiThread {
+                    if (!isFinishing) refreshPresenceText()
+                }
+            }
+            handler.removeCallbacks(pollRunnable)
+            handler.post(pollRunnable)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        NotificationHelper.activeChatPeerEmail = null
+        handler.removeCallbacks(pollRunnable)
+        FirebaseChatManager.detachRoomListener(currentUser(), peer, firebaseListener)
+        FirebaseChatManager.detachPresenceListener(peer?.email, presenceListener)
+        firebaseListener = null
+        presenceListener = null
+    }
+
+    private fun refreshPresenceText() {
+        val statusText = FirebaseChatManager.formatActiveStatus(peerOnline, peerLastSeenMs)
+        val uni = peer?.university.orEmpty()
+        tvStatus.text = listOf(uni, statusText)
+            .filter { it.isNotBlank() }
+            .joinToString(" • ")
+        viewOnlineDot.visibility = if (peerOnline) View.VISIBLE else View.GONE
+    }
+
     override fun onInsetsApplied(insets: WindowInsetsCompat, bottomInset: Int) {
-        // Keep the latest bubble visible when the keyboard opens or closes.
         val list = findViewById<ScrollView?>(R.id.scrollViewChat) ?: return
         list.post { list.fullScroll(View.FOCUS_DOWN) }
     }
 
     private fun renderMessages() {
         val messages = Repo.getMessages(this, chatId)
+        lastRenderedCount = messages.size
         messagesContainer.removeAllViews()
 
         val dateChip = TextView(this).apply {
@@ -204,5 +307,7 @@ class ChatDetail : BaseActivity() {
     companion object {
         const val EXTRA_CHAT_ID = "extra_chat_id"
         const val EXTRA_PEER_ID = "extra_peer_id"
+        const val EXTRA_PEER_EMAIL = "extra_peer_email"
+        const val EXTRA_PEER_NAME = "extra_peer_name"
     }
 }
