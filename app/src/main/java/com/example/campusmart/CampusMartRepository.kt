@@ -21,13 +21,6 @@ import java.net.URLEncoder
 
 /**
  * Online + Offline Database & API Sync Helper for CampusMart.
- *
- * Works seamlessly both online (XAMPP PHP + MySQL via Volley) and offline (Local SQLite):
- * - Posting an item or saving a profile while offline saves it into SQLite with is_synced = 0.
- * - Calling syncPendingData() (or loading the feed while online) automatically uploads any
- *   offline-created items/profiles to XAMPP MySQL and marks them is_synced = 1.
- * - Loading items immediately returns cached SQLite items first (so the app works offline)
- *   and then updates from get_items.php when online.
  */
 class CampusMartRepository(context: Context) {
 
@@ -43,10 +36,6 @@ class CampusMartRepository(context: Context) {
         var USE_CLOUD_BACKEND = true
         const val CLOUD_BASE_URL = "http://campusmart.atwebpages.com"
 
-        /**
-         * Change LAN_IP if testing against local XAMPP on a physical phone over Wi-Fi.
-         * On the Android Emulator, 10.0.2.2 automatically points to your PC's localhost XAMPP!
-         */
         var LAN_IP = "10.146.72.57"
 
         val SERVER_HOST: String
@@ -56,7 +45,7 @@ class CampusMartRepository(context: Context) {
             get() = if (USE_CLOUD_BACKEND) CLOUD_BASE_URL else "http://$SERVER_HOST/SMD/campusmart"
 
         val IMAGES_BASE_URL: String
-            get() = "$BASE_URL/images/"
+            get() = "$BASE_URL/view_image.php?file="
 
         private fun isEmulator(): Boolean {
             return (Build.FINGERPRINT.startsWith("generic")
@@ -69,18 +58,12 @@ class CampusMartRepository(context: Context) {
                     || "google_sdk" == Build.PRODUCT)
         }
 
-        /**
-         * Helper 1: Convert a Bitmap into a Base64 String (just like add.kt in class).
-         */
         fun bitmapToBase64(bitmap: Bitmap, quality: Int = 60): String {
             val stream = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)
             return Base64.encodeToString(stream.toByteArray(), Base64.DEFAULT)
         }
 
-        /**
-         * Helper 2: Convert a gallery image Uri directly into a Base64 String.
-         */
         fun uriToBase64(context: Context, uri: Uri, quality: Int = 60): String {
             return try {
                 val bitmap = MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
@@ -90,17 +73,12 @@ class CampusMartRepository(context: Context) {
             }
         }
 
-        /**
-         * Helper 3: Load either a server filename ("item_654a.jpg"), full URL ("http..."),
-         * or an offline Base64 image string into an ImageView using Picasso or BitmapFactory.
-         */
         fun loadImage(imageField: String, imageView: ImageView, placeholderResId: Int) {
             if (imageField.isBlank()) {
                 imageView.setImageResource(placeholderResId)
                 return
             }
 
-            // If it's a server filename (.jpg / .png / .webp) or full http URL
             if (imageField.startsWith("http") ||
                 imageField.endsWith(".jpg", true) ||
                 imageField.endsWith(".jpeg", true) ||
@@ -114,7 +92,6 @@ class CampusMartRepository(context: Context) {
                     .error(placeholderResId)
                     .into(imageView)
             } else {
-                // Offline unsynced item where imageField is still a Base64 string
                 try {
                     val bytes = Base64.decode(imageField, Base64.DEFAULT)
                     val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
@@ -130,9 +107,6 @@ class CampusMartRepository(context: Context) {
         }
     }
 
-    /**
-     * Checks if the phone currently has an active internet/Wi-Fi connection.
-     */
     fun isOnline(): Boolean {
         val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val network = cm.activeNetwork ?: return false
@@ -144,12 +118,6 @@ class CampusMartRepository(context: Context) {
     // 1. POST ITEM (Works Online & Offline)
     // ========================================================================
 
-    /**
-     * Posts a Sell/Lend item.
-     * - If ONLINE: uploads to insert_item.php via Volley AND caches in SQLite with is_synced = 1.
-     * - If OFFLINE (or if server is unreachable): saves in SQLite with is_synced = 0 so it
-     *   immediately shows in the local feed and automatically syncs when internet returns.
-     */
     fun postItem(
         item: ItemModel,
         base64Image: String,
@@ -179,7 +147,6 @@ class CampusMartRepository(context: Context) {
                         )
                         onResult(true, true, obj.optString("msg", "Item posted successfully"))
                     } else {
-                        // Server returned status 0 -> save offline so user doesn't lose data
                         dbHelper.insertItemLocal(itemToSave, serverId = 0, isSynced = 0)
                         onResult(true, false, "Saved offline (${obj.optString("msg", "Server error")})")
                     }
@@ -189,7 +156,6 @@ class CampusMartRepository(context: Context) {
                 }
             },
             { _ ->
-                // Network/timeout failure -> save to SQLite with is_synced = 0
                 dbHelper.insertItemLocal(itemToSave, serverId = 0, isSynced = 0)
                 onResult(true, false, "Offline mode: Item saved locally and will sync when online.")
             }
@@ -204,7 +170,9 @@ class CampusMartRepository(context: Context) {
                     "image" to base64Image,
                     "seller_id" to item.sellerId,
                     "seller_name" to item.sellerName,
-                    "seller_info" to item.sellerInfo
+                    "seller_info" to item.sellerInfo,
+                    "category" to item.category,
+                    "location" to item.location
                 )
             }
         }
@@ -221,34 +189,28 @@ class CampusMartRepository(context: Context) {
     // 2. GET ITEMS FOR FEED (Instant Offline SQLite + Online Server Refresh)
     // ========================================================================
 
-    /**
-     * Loads items for Home, BuySell ("Sell"), BorrowLend ("Lend"), Marketplace, or Search.
-     * 1. Immediately returns cached SQLite items so the UI works offline with zero delay.
-     * 2. If online, first syncs any pending offline items (is_synced = 0), then fetches
-     *    all users' latest items from get_items.php, updates SQLite, and calls onItemsLoaded again.
-     */
     fun getItems(
         type: String? = null,
         searchQuery: String? = null,
+        category: String? = null,
         onItemsLoaded: (items: ArrayList<ItemModel>, isFromServer: Boolean) -> Unit
     ) {
-        // Step 1: Return local SQLite cache right away (offline-first)
-        val cachedItems = dbHelper.getItemsLocal(type, searchQuery)
+        val cachedItems = dbHelper.getItemsLocal(type, searchQuery, category)
         onItemsLoaded(cachedItems, false)
 
         if (!isOnline()) {
             return
         }
 
-        // Step 2: Sync any pending offline posts first, then fetch latest feed from XAMPP
         syncPendingData {
-            fetchItemsFromServer(type, searchQuery, onItemsLoaded)
+            fetchItemsFromServer(type, searchQuery, category, onItemsLoaded)
         }
     }
 
     private fun fetchItemsFromServer(
         type: String?,
         searchQuery: String?,
+        category: String?,
         onItemsLoaded: (items: ArrayList<ItemModel>, isFromServer: Boolean) -> Unit
     ) {
         val request = StringRequest(
@@ -274,22 +236,20 @@ class CampusMartRepository(context: Context) {
                                     sellerId = obj.optString("seller_id", ""),
                                     sellerName = obj.optString("seller_name", ""),
                                     sellerInfo = obj.optString("seller_info", ""),
+                                    category = obj.optString("category", ""),
+                                    location = obj.optString("location", "Main Campus"),
                                     isSynced = 1
                                 )
                             )
                         }
-                        // Update local SQLite cache with all items from server
                         dbHelper.cacheServerItems(serverItems)
-                        // Query SQLite with requested filter (includes any remaining unsynced items + fresh server items)
-                        val updatedList = dbHelper.getItemsLocal(type, searchQuery)
+                        val updatedList = dbHelper.getItemsLocal(type, searchQuery, category)
                         onItemsLoaded(updatedList, true)
                     }
                 } catch (_: Exception) {
-                    // Keep showing SQLite cached data if JSON parsing fails
                 }
             },
             { _ ->
-                // Keep showing SQLite cached data if server is unreachable
             }
         )
 
@@ -333,7 +293,7 @@ class CampusMartRepository(context: Context) {
     }
 
     // ========================================================================
-    // 4. USER PROFILE SAVE & GET (For CreateProfile, EditProfile, and Seller Profile)
+    // 4. USER PROFILE SAVE & GET
     // ========================================================================
 
     fun saveUserProfile(
@@ -382,6 +342,7 @@ class CampusMartRepository(context: Context) {
                     "university" to user.university,
                     "email" to user.email,
                     "phone" to user.phone,
+                    "address" to user.address,
                     "dp" to base64Dp,
                     "fcm_token" to user.fcmToken
                 )
@@ -392,10 +353,6 @@ class CampusMartRepository(context: Context) {
         requestQueue.add(request)
     }
 
-    /**
-     * Fetches any user's profile by userid (so anyone opening a Seller's profile sees their
-     * Name, Roll No, Department, University/Batch, Profile Picture, and can click "Message").
-     */
     fun getUserProfile(
         userid: String,
         onResult: (user: UserModel?, isFromServer: Boolean) -> Unit
@@ -428,6 +385,7 @@ class CampusMartRepository(context: Context) {
                             university = u.optString("university", ""),
                             email = u.optString("email", ""),
                             phone = u.optString("phone", ""),
+                            address = u.optString("address", ""),
                             dp = u.optString("dp", ""),
                             fcmToken = u.optString("fcm_token", ""),
                             isSynced = 1
@@ -452,23 +410,17 @@ class CampusMartRepository(context: Context) {
     // 5. AUTOMATIC OFFLINE -> ONLINE SYNC ENGINE
     // ========================================================================
 
-    /**
-     * Uploads all offline-created items (is_synced = 0) and offline profile updates
-     * from SQLite to the XAMPP MySQL database.
-     */
     fun syncPendingData(onComplete: (() -> Unit)? = null) {
         if (!isOnline()) {
             onComplete?.invoke()
             return
         }
 
-        // Sync any unsynced user profiles
         val unsyncedUsers = dbHelper.getUnsyncedUsers()
         for (user in unsyncedUsers) {
             saveUserProfile(user, user.dp) { _, _, _, _ -> }
         }
 
-        // Sync any unsynced items
         val unsyncedItems = dbHelper.getUnsyncedItems()
         if (unsyncedItems.isEmpty()) {
             onComplete?.invoke()
@@ -509,7 +461,9 @@ class CampusMartRepository(context: Context) {
                         "image" to item.image,
                         "seller_id" to item.sellerId,
                         "seller_name" to item.sellerName,
-                        "seller_info" to item.sellerInfo
+                        "seller_info" to item.sellerInfo,
+                        "category" to item.category,
+                        "location" to item.location
                     )
                 }
             }
