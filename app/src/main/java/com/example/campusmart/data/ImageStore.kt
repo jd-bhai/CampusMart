@@ -10,6 +10,8 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.ImageView
 import androidx.core.content.FileProvider
+import com.example.campusmart.CampusMartRepository
+import com.squareup.picasso.Picasso
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -73,6 +75,21 @@ object ImageStore {
             return
         }
 
+        // If path is an HTTP URL or a server image filename (not a local /data/... file path)
+        if (path.startsWith("http://", true) ||
+            path.startsWith("https://", true) ||
+            (!path.startsWith("/") && (path.endsWith(".jpg", true) || path.endsWith(".jpeg", true) || path.endsWith(".png", true) || path.endsWith(".webp", true)))
+        ) {
+            val remoteUrl = if (path.startsWith("http", true)) path else CampusMartRepository.IMAGES_BASE_URL + path
+            imageView.tag = remoteUrl
+            Picasso.get()
+                .load(remoteUrl)
+                .placeholder(placeholderRes)
+                .error(placeholderRes)
+                .into(imageView)
+            return
+        }
+
         synchronized(cache) { cache[path] }?.let {
             imageView.tag = path
             imageView.setImageBitmap(it)
@@ -132,5 +149,13 @@ object ImageStore {
         if (path.isNullOrBlank()) return
         synchronized(cache) { cache.remove(path) }
         runCatching { File(path).delete() }
+    }
+
+    /** Encodes a local image file path into a Base64 JPEG string for uploading to AwardSpace PHP API. */
+    fun fileToBase64(path: String?, quality: Int = 65): String {
+        if (path.isNullOrBlank()) return ""
+        if (path.startsWith("http", true) || !path.startsWith("/")) return path
+        val bmp = decodeSampled(path) ?: return ""
+        return CampusMartRepository.bitmapToBase64(bmp, quality)
     }
 }
