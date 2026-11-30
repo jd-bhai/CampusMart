@@ -21,14 +21,7 @@ class Home : BaseActivity() {
             user?.university?.takeIf { it.isNotBlank() } ?: "Your campus"
 
         Repo.ensureDemoChats(this, session.userId)
-
-        val forSale = Repo.searchListings(this, mode = Listing.MODE_SELL, limit = 2)
-        val toLend = Repo.searchListings(this, mode = Listing.MODE_LEND, limit = 2)
-
-        Ui.bindListingCard(findViewById(R.id.cardBuySell1), forSale.getOrNull(0)) { openItem(it.id) }
-        Ui.bindListingCard(findViewById(R.id.cardBuySell2), forSale.getOrNull(1)) { openItem(it.id) }
-        Ui.bindListingCard(findViewById(R.id.cardBorrowLend1), toLend.getOrNull(0)) { openItem(it.id) }
-        Ui.bindListingCard(findViewById(R.id.cardBorrowLend2), toLend.getOrNull(1)) { openItem(it.id) }
+        renderFeed()
 
         findViewById<View>(R.id.layoutSearch).setOnClickListener { open(Search::class.java) }
         findViewById<View>(R.id.tvSeeBuySell).setOnClickListener { open(Marketplace::class.java) }
@@ -42,6 +35,24 @@ class Home : BaseActivity() {
         }
 
         wireBottomNav()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (session.isLoggedIn) {
+            renderFeed()
+            Repo.syncWithCloud(this) { renderFeed() }
+        }
+    }
+
+    private fun renderFeed() {
+        val forSale = Repo.searchListings(this, mode = Listing.MODE_SELL, limit = 2)
+        val toLend = Repo.searchListings(this, mode = Listing.MODE_LEND, limit = 2)
+
+        Ui.bindListingCard(findViewById(R.id.cardBuySell1), forSale.getOrNull(0)) { openItem(it.id) }
+        Ui.bindListingCard(findViewById(R.id.cardBuySell2), forSale.getOrNull(1)) { openItem(it.id) }
+        Ui.bindListingCard(findViewById(R.id.cardBorrowLend1), toLend.getOrNull(0)) { openItem(it.id) }
+        Ui.bindListingCard(findViewById(R.id.cardBorrowLend2), toLend.getOrNull(1)) { openItem(it.id) }
     }
 
     private fun openItem(id: Long) {
