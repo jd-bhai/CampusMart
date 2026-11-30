@@ -3,28 +3,74 @@ package com.example.campusmart
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
-import androidx.activity.enableEdgeToEdge
-import androidx.appcompat.app.AppCompatActivity
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
+import android.widget.TextView
+import com.example.campusmart.data.ImageStore
+import com.example.campusmart.data.Repo
+import com.example.campusmart.ui.BaseActivity
+import com.example.campusmart.ui.Ui
 
-class ItemDetails : AppCompatActivity() {
+class ItemDetails : BaseActivity() {
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        setContentView(R.layout.activity_item_details)
-        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.main)) { v, insets ->
-            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            v.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom)
-            insets
+        setScreenLayout(R.layout.activity_item_details)
+        if (!requireLogin()) return
+
+        val requestedId = intent.getLongExtra(EXTRA_ID, 0L)
+        val listing = (if (requestedId > 0) Repo.getListing(this, requestedId) else null)
+            ?: Repo.searchListings(this, limit = 1).firstOrNull()
+
+        if (listing == null) {
+            toast("This item is no longer available")
+            finish()
+            return
+        }
+
+        findViewById<TextView>(R.id.tvItemTitle).text = listing.title
+        findViewById<TextView>(R.id.tvPrice).text = Ui.priceText(listing)
+        findViewById<TextView>(R.id.tvDescription).text =
+            listing.description.ifBlank { "No description was provided." }
+        findViewById<TextView>(R.id.tvCondition).text =
+            listing.condition.ifBlank { "Good" }
+        findViewById<TextView>(R.id.tvSellerName).text =
+            listing.sellerName.ifBlank { "CampusMart student" }
+        findViewById<TextView>(R.id.tvSellerInfo).text = listOf(
+            listing.sellerUniversity,
+            listing.sellerDepartment
+        ).filter { it.isNotBlank() }.joinToString(" - ").ifBlank { "CampusMart student" }
+
+        ImageStore.load(
+            findViewById(R.id.ivItemImage),
+            listing.coverPath,
+            R.drawable.item_placeholder_png
+        )
+        Ui.imagesIn(findViewById(R.id.cardSeller)).firstOrNull()?.let {
+            ImageStore.load(it, listing.sellerAvatar, R.drawable.default_pic_png)
         }
 
         findViewById<View>(R.id.ivBack).setOnClickListener { finish() }
         findViewById<View>(R.id.cardSeller).setOnClickListener {
-            startActivity(Intent(this, Profile::class.java))
+            startActivity(
+                Intent(this, Profile::class.java)
+                    .putExtra(Profile.EXTRA_USER_ID, listing.sellerId)
+            )
         }
+
         findViewById<View>(R.id.btnChatSeller).setOnClickListener {
-            startActivity(Intent(this, ChatDetail::class.java))
+            if (listing.sellerId == session.userId) {
+                toast("This is your own listing")
+                return@setOnClickListener
+            }
+            val chatId = Repo.getOrCreateChat(this, session.userId, listing.sellerId, listing.id)
+            startActivity(
+                Intent(this, ChatDetail::class.java)
+                    .putExtra(ChatDetail.EXTRA_CHAT_ID, chatId)
+                    .putExtra(ChatDetail.EXTRA_PEER_ID, listing.sellerId)
+            )
         }
+    }
+
+    companion object {
+        const val EXTRA_ID = "extra_listing_id"
     }
 }
