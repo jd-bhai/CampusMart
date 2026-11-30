@@ -44,6 +44,14 @@ class Marketplace : BaseActivity() {
         render()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (session.isLoggedIn) {
+            render()
+            Repo.syncWithCloud(this) { render() }
+        }
+    }
+
     private fun render() {
         val sellerId = if (filter == FILTER_MINE) session.userId else null
         val savedBy = if (filter == FILTER_SAVED) session.userId else null
