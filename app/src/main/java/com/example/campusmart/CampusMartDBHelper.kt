@@ -10,7 +10,7 @@ class CampusMartDBHelper(context: Context) :
 
     companion object {
         const val DB_NAME = "CampusMartLocal.db"
-        const val DB_VERSION = 1
+        const val DB_VERSION = 2
 
         // Items Table
         const val TABLE_ITEMS = "items_local"
@@ -21,11 +21,13 @@ class CampusMartDBHelper(context: Context) :
         const val COL_TYPE = "type"
         const val COL_CONDITION = "item_condition"
         const val COL_DESCRIPTION = "description"
-        const val COL_IMAGE = "image" // Stores image filename (when synced) or Base64 string (when unsynced offline)
+        const val COL_IMAGE = "image"
         const val COL_SELLER_ID = "seller_id"
         const val COL_SELLER_NAME = "seller_name"
         const val COL_SELLER_INFO = "seller_info"
-        const val COL_IS_SYNCED = "is_synced" // 1 = synced with server, 0 = created offline waiting to upload
+        const val COL_CATEGORY = "category"
+        const val COL_LOCATION = "location"
+        const val COL_IS_SYNCED = "is_synced"
 
         // Users Table
         const val TABLE_USERS = "users_local"
@@ -36,6 +38,7 @@ class CampusMartDBHelper(context: Context) :
         const val COL_UNIVERSITY = "university"
         const val COL_EMAIL = "email"
         const val COL_PHONE = "phone"
+        const val COL_ADDRESS = "address"
         const val COL_DP = "dp"
         const val COL_FCM_TOKEN = "fcm_token"
     }
@@ -54,6 +57,8 @@ class CampusMartDBHelper(context: Context) :
                 $COL_SELLER_ID TEXT,
                 $COL_SELLER_NAME TEXT,
                 $COL_SELLER_INFO TEXT,
+                $COL_CATEGORY TEXT,
+                $COL_LOCATION TEXT,
                 $COL_IS_SYNCED INTEGER DEFAULT 0
             )
         """.trimIndent()
@@ -69,6 +74,7 @@ class CampusMartDBHelper(context: Context) :
                 $COL_UNIVERSITY TEXT,
                 $COL_EMAIL TEXT,
                 $COL_PHONE TEXT,
+                $COL_ADDRESS TEXT,
                 $COL_DP TEXT,
                 $COL_FCM_TOKEN TEXT,
                 $COL_IS_SYNCED INTEGER DEFAULT 0
@@ -85,10 +91,6 @@ class CampusMartDBHelper(context: Context) :
         onCreate(db)
     }
 
-    // ------------------------------------------------------------------------
-    // ITEMS: Insert, Query, Update Sync Status, Replace Server Cache
-    // ------------------------------------------------------------------------
-
     fun insertItemLocal(item: ItemModel, serverId: Int = item.id, isSynced: Int = item.isSynced): Long {
         val db = writableDatabase
         val cv = ContentValues().apply {
@@ -102,20 +104,17 @@ class CampusMartDBHelper(context: Context) :
             put(COL_SELLER_ID, item.sellerId)
             put(COL_SELLER_NAME, item.sellerName)
             put(COL_SELLER_INFO, item.sellerInfo)
+            put(COL_CATEGORY, item.category)
+            put(COL_LOCATION, item.location)
             put(COL_IS_SYNCED, isSynced)
         }
         return db.insert(TABLE_ITEMS, null, cv)
     }
 
-    /**
-     * Replaces all synced items in SQLite with the latest items fetched from XAMPP MySQL,
-     * while keeping any unsynced offline posts (is_synced = 0) safe!
-     */
     fun cacheServerItems(serverItems: List<ItemModel>) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            // Only remove items that were already synced from the server
             db.delete(TABLE_ITEMS, "$COL_IS_SYNCED = 1", null)
             for (item in serverItems) {
                 val cv = ContentValues().apply {
@@ -129,6 +128,8 @@ class CampusMartDBHelper(context: Context) :
                     put(COL_SELLER_ID, item.sellerId)
                     put(COL_SELLER_NAME, item.sellerName)
                     put(COL_SELLER_INFO, item.sellerInfo)
+                    put(COL_CATEGORY, item.category)
+                    put(COL_LOCATION, item.location)
                     put(COL_IS_SYNCED, 1)
                 }
                 db.insert(TABLE_ITEMS, null, cv)
@@ -139,11 +140,11 @@ class CampusMartDBHelper(context: Context) :
         }
     }
 
-    /**
-     * Gets all items from SQLite (both offline unsynced items and cached server items).
-     * Can optionally filter by type ("Sell" or "Lend") or search query.
-     */
-    fun getItemsLocal(type: String? = null, searchQuery: String? = null): ArrayList<ItemModel> {
+    fun getItemsLocal(
+        type: String? = null,
+        searchQuery: String? = null,
+        category: String? = null
+    ): ArrayList<ItemModel> {
         val list = ArrayList<ItemModel>()
         val db = readableDatabase
 
@@ -154,18 +155,19 @@ class CampusMartDBHelper(context: Context) :
             whereClauses.add("LOWER($COL_TYPE) = LOWER(?)")
             whereArgs.add(type)
         }
+        if (!category.isNullOrBlank() && !category.equals("All Items", ignoreCase = true)) {
+            whereClauses.add("LOWER($COL_CATEGORY) = LOWER(?)")
+            whereArgs.add(category)
+        }
         if (!searchQuery.isNullOrBlank()) {
-            whereClauses.add("($COL_TITLE LIKE ? OR $COL_DESCRIPTION LIKE ? OR $COL_SELLER_NAME LIKE ?)")
+            whereClauses.add("($COL_TITLE LIKE ? OR $COL_DESCRIPTION LIKE ? OR $COL_SELLER_NAME LIKE ? OR $COL_CATEGORY LIKE ? OR $COL_LOCATION LIKE ?)")
             val q = "%$searchQuery%"
-            whereArgs.add(q)
-            whereArgs.add(q)
-            whereArgs.add(q)
+            repeat(5) { whereArgs.add(q) }
         }
 
         val selection = if (whereClauses.isNotEmpty()) whereClauses.joinToString(" AND ") else null
         val selectionArgs = if (whereArgs.isNotEmpty()) whereArgs.toTypedArray() else null
 
-        // Show unsynced offline posts first, then newest server items
         val cursor = db.query(
             TABLE_ITEMS,
             null,
@@ -193,6 +195,8 @@ class CampusMartDBHelper(context: Context) :
                         sellerId = c.getString(c.getColumnIndexOrThrow(COL_SELLER_ID)) ?: "",
                         sellerName = c.getString(c.getColumnIndexOrThrow(COL_SELLER_NAME)) ?: "",
                         sellerInfo = c.getString(c.getColumnIndexOrThrow(COL_SELLER_INFO)) ?: "",
+                        category = c.getString(c.getColumnIndexOrThrow(COL_CATEGORY)) ?: "",
+                        location = c.getString(c.getColumnIndexOrThrow(COL_LOCATION)) ?: "Main Campus",
                         isSynced = isSynced
                     )
                 )
@@ -201,9 +205,6 @@ class CampusMartDBHelper(context: Context) :
         return list
     }
 
-    /**
-     * Returns all items created while offline (is_synced = 0) along with their local_id.
-     */
     fun getUnsyncedItems(): List<Pair<Int, ItemModel>> {
         val list = ArrayList<Pair<Int, ItemModel>>()
         val db = readableDatabase
@@ -230,6 +231,8 @@ class CampusMartDBHelper(context: Context) :
                     sellerId = c.getString(c.getColumnIndexOrThrow(COL_SELLER_ID)) ?: "",
                     sellerName = c.getString(c.getColumnIndexOrThrow(COL_SELLER_NAME)) ?: "",
                     sellerInfo = c.getString(c.getColumnIndexOrThrow(COL_SELLER_INFO)) ?: "",
+                    category = c.getString(c.getColumnIndexOrThrow(COL_CATEGORY)) ?: "",
+                    location = c.getString(c.getColumnIndexOrThrow(COL_LOCATION)) ?: "Main Campus",
                     isSynced = 0
                 )
                 list.add(Pair(localId, item))
@@ -238,9 +241,6 @@ class CampusMartDBHelper(context: Context) :
         return list
     }
 
-    /**
-     * Marks a locally queued item as synced once insert_item.php succeeds.
-     */
     fun markItemSynced(localId: Int, serverId: Int, savedImageName: String) {
         val db = writableDatabase
         val cv = ContentValues().apply {
@@ -256,10 +256,6 @@ class CampusMartDBHelper(context: Context) :
         db.delete(TABLE_ITEMS, "$COL_SERVER_ID = ?", arrayOf(serverId.toString()))
     }
 
-    // ------------------------------------------------------------------------
-    // USERS: Save & Get Profile Locally (Offline Cache + Offline Sync Queue)
-    // ------------------------------------------------------------------------
-
     fun saveUserLocal(user: UserModel, isSynced: Int = user.isSynced) {
         val db = writableDatabase
         val cv = ContentValues().apply {
@@ -271,6 +267,7 @@ class CampusMartDBHelper(context: Context) :
             put(COL_UNIVERSITY, user.university)
             put(COL_EMAIL, user.email)
             put(COL_PHONE, user.phone)
+            put(COL_ADDRESS, user.address)
             put(COL_DP, user.dp)
             put(COL_FCM_TOKEN, user.fcmToken)
             put(COL_IS_SYNCED, isSynced)
@@ -300,6 +297,7 @@ class CampusMartDBHelper(context: Context) :
                     university = c.getString(c.getColumnIndexOrThrow(COL_UNIVERSITY)) ?: "",
                     email = c.getString(c.getColumnIndexOrThrow(COL_EMAIL)) ?: "",
                     phone = c.getString(c.getColumnIndexOrThrow(COL_PHONE)) ?: "",
+                    address = c.getString(c.getColumnIndexOrThrow(COL_ADDRESS)) ?: "",
                     dp = c.getString(c.getColumnIndexOrThrow(COL_DP)) ?: "",
                     fcmToken = c.getString(c.getColumnIndexOrThrow(COL_FCM_TOKEN)) ?: "",
                     isSynced = c.getInt(c.getColumnIndexOrThrow(COL_IS_SYNCED))
@@ -333,6 +331,7 @@ class CampusMartDBHelper(context: Context) :
                         university = c.getString(c.getColumnIndexOrThrow(COL_UNIVERSITY)) ?: "",
                         email = c.getString(c.getColumnIndexOrThrow(COL_EMAIL)) ?: "",
                         phone = c.getString(c.getColumnIndexOrThrow(COL_PHONE)) ?: "",
+                        address = c.getString(c.getColumnIndexOrThrow(COL_ADDRESS)) ?: "",
                         dp = c.getString(c.getColumnIndexOrThrow(COL_DP)) ?: "",
                         fcmToken = c.getString(c.getColumnIndexOrThrow(COL_FCM_TOKEN)) ?: "",
                         isSynced = 0
