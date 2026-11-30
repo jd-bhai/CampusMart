@@ -9,6 +9,7 @@ data class UserModel(
     val university: String = "",
     val email: String = "",
     val phone: String = "",
+    val address: String = "",
     val dp: String = "",
     val fcmToken: String = "",
     val isSynced: Int = 1
