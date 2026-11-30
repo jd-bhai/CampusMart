@@ -38,6 +38,7 @@ class SearchResults : BaseActivity() {
         val initial = intent.getStringExtra(EXTRA_QUERY).orEmpty()
         etSearch.setText(initial)
         search(initial)
+        Repo.syncWithCloud(this) { search(etSearch.text.toString()) }
     }
 
     private fun search(query: String) {
