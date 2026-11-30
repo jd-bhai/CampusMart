@@ -79,12 +79,42 @@ class Session(context: Context) {
         recentSearches = listOf(trimmed) + recentSearches.filterNot { it.equals(trimmed, true) }
     }
 
+    var lastNotifiedMsgTime: Long
+        get() = prefs.getLong(KEY_LAST_MSG_TIME, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_MSG_TIME, value).apply()
+
+    var lastNotifiedItemTime: Long
+        get() = prefs.getLong(KEY_LAST_ITEM_TIME, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_ITEM_TIME, value).apply()
+
+    var lastSeenMaxItemId: Int
+        get() = prefs.getInt(KEY_LAST_ITEM_ID, 0)
+        set(value) = prefs.edit().putInt(KEY_LAST_ITEM_ID, value).apply()
+
+    fun hasNotifiedKey(key: String): Boolean {
+        val set = prefs.getStringSet(KEY_NOTIFIED_KEYS, emptySet()) ?: emptySet()
+        return set.contains(key)
+    }
+
+    fun markNotifiedKey(key: String) {
+        val existing = (prefs.getStringSet(KEY_NOTIFIED_KEYS, emptySet()) ?: emptySet()).toMutableList()
+        if (existing.contains(key)) return
+        existing.add(key)
+        // Keep last 200 keys bounded
+        val trimmed = if (existing.size > 200) existing.takeLast(200) else existing
+        prefs.edit().putStringSet(KEY_NOTIFIED_KEYS, trimmed.toSet()).apply()
+    }
+
     private companion object {
         const val KEY_USER_ID = "user_id"
         const val KEY_PENDING_USER = "pending_user_id"
         const val KEY_PENDING_CODE = "pending_code"
         const val KEY_PENDING_EMAIL = "pending_email"
         const val KEY_RECENT_SEARCHES = "recent_searches"
+        const val KEY_LAST_MSG_TIME = "last_notified_msg_time"
+        const val KEY_LAST_ITEM_TIME = "last_notified_item_time"
+        const val KEY_LAST_ITEM_ID = "last_seen_max_item_id"
+        const val KEY_NOTIFIED_KEYS = "notified_keys"
         const val MAX_RECENT = 5
     }
 }

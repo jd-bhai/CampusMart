@@ -1,15 +1,28 @@
 package com.example.campusmart
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import com.example.campusmart.data.Listing
 import com.example.campusmart.data.Repo
 import com.example.campusmart.ui.BaseActivity
 import com.example.campusmart.ui.Ui
 
 class Home : BaseActivity() {
+
+    private val requestNotifPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            (application as? CampusMartApp)?.startLiveSyncService()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -22,7 +35,12 @@ class Home : BaseActivity() {
 
         Repo.ensureDemoChats(this, session.userId)
         renderFeed()
+        updateNotificationBadge()
+        askNotificationPermissionIfNeeded()
 
+        findViewById<View>(R.id.btnNotifications).setOnClickListener {
+            open(NotificationsActivity::class.java)
+        }
         findViewById<View>(R.id.layoutSearch).setOnClickListener { open(Search::class.java) }
         findViewById<View>(R.id.tvSeeBuySell).setOnClickListener { open(Marketplace::class.java) }
         findViewById<View>(R.id.tvSeeBorrowLend).setOnClickListener { open(BorrowLend::class.java) }
@@ -40,8 +58,48 @@ class Home : BaseActivity() {
     override fun onResume() {
         super.onResume()
         if (session.isLoggedIn) {
+            (application as? CampusMartApp)?.onAppForegrounded()
+            NotificationHelper.onNotificationCountChanged = {
+                runOnUiThread {
+                    if (!isFinishing) updateNotificationBadge()
+                }
+            }
             renderFeed()
-            Repo.syncWithCloud(this) { renderFeed() }
+            updateNotificationBadge()
+            Repo.syncWithCloud(this) {
+                if (!isFinishing) {
+                    renderFeed()
+                    updateNotificationBadge()
+                }
+            }
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        NotificationHelper.onNotificationCountChanged = null
+    }
+
+    private fun askNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                requestNotifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    private fun updateNotificationBadge() {
+        val badge = findViewById<TextView?>(R.id.tvNotificationBadge) ?: return
+        val unread = Repo.getUnreadNotificationCount(this)
+        if (unread > 0) {
+            badge.visibility = View.VISIBLE
+            badge.text = if (unread > 99) "99+" else unread.toString()
+        } else {
+            badge.visibility = View.GONE
         }
     }
 

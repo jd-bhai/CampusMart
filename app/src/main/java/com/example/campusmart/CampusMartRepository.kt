@@ -29,10 +29,6 @@ class CampusMartRepository(context: Context) {
     private val requestQueue = Volley.newRequestQueue(appContext)
 
     companion object {
-        /**
-         * Live 24/7 Cloud Backend hosted on AwardSpace (works from anywhere for you and your partners!).
-         * Set USE_CLOUD_BACKEND = false only if you want to test strictly against local XAMPP offline.
-         */
         var USE_CLOUD_BACKEND = true
         const val CLOUD_BASE_URL = "http://campusmart.atwebpages.com"
 
@@ -121,6 +117,7 @@ class CampusMartRepository(context: Context) {
     fun postItem(
         item: ItemModel,
         base64Image: String,
+        onServerId: ((Int) -> Unit)? = null,
         onResult: (success: Boolean, syncedToServer: Boolean, message: String) -> Unit
     ) {
         val itemToSave = item.copy(image = base64Image)
@@ -145,6 +142,7 @@ class CampusMartRepository(context: Context) {
                             serverId = serverId,
                             isSynced = 1
                         )
+                        onServerId?.invoke(serverId)
                         onResult(true, true, obj.optString("msg", "Item posted successfully"))
                     } else {
                         dbHelper.insertItemLocal(itemToSave, serverId = 0, isSynced = 0)
@@ -401,6 +399,55 @@ class CampusMartRepository(context: Context) {
             },
             { _ ->
                 if (localUser == null) onResult(null, false)
+            }
+        )
+        requestQueue.add(request)
+    }
+
+    /**
+     * Fetches ALL registered users from get_user.php so every phone knows about
+     * every student who has created an ID on CampusMart and can message them directly.
+     */
+    fun getAllUsers(onResult: (users: List<UserModel>) -> Unit) {
+        if (!isOnline()) {
+            onResult(emptyList())
+            return
+        }
+        val request = StringRequest(
+            Request.Method.GET,
+            "$BASE_URL/get_user.php",
+            { response ->
+                val list = ArrayList<UserModel>()
+                try {
+                    val obj = JSONObject(response.trim())
+                    val arr = obj.optJSONArray("users")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val u = arr.getJSONObject(i)
+                            val user = UserModel(
+                                id = u.optInt("id", 0),
+                                userid = u.optString("userid", ""),
+                                name = u.optString("name", ""),
+                                rollNo = u.optString("roll_no", ""),
+                                department = u.optString("department", ""),
+                                university = u.optString("university", ""),
+                                email = u.optString("email", ""),
+                                phone = u.optString("phone", ""),
+                                address = u.optString("address", ""),
+                                dp = u.optString("dp", ""),
+                                fcmToken = u.optString("fcm_token", ""),
+                                isSynced = 1
+                            )
+                            dbHelper.saveUserLocal(user, isSynced = 1)
+                            list.add(user)
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+                onResult(list)
+            },
+            { _ ->
+                onResult(emptyList())
             }
         )
         requestQueue.add(request)

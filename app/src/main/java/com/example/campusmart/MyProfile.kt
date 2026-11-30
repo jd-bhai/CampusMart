@@ -1,5 +1,6 @@
 package com.example.campusmart
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.TextView
@@ -25,6 +26,13 @@ class MyProfile : BaseActivity() {
             }
         }
         findViewById<View>(R.id.cardLogout).setOnClickListener {
+            currentUser()?.let { user ->
+                if (user.email.isNotBlank()) {
+                    FirebaseChatManager.setPresence(user.email, false)
+                }
+            }
+            FirebaseChatManager.stopGlobalListeners()
+            stopService(Intent(this, CampusMartSyncService::class.java))
             session.signOut()
             openClear(Login::class.java)
         }

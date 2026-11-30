@@ -5,7 +5,9 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import com.example.campusmart.CampusMartRepository
+import com.example.campusmart.FirebaseChatManager
 import com.example.campusmart.ItemModel
+import com.example.campusmart.NotificationHelper
 import com.example.campusmart.UserModel
 
 /**
@@ -202,6 +204,15 @@ object Repo {
         ).use { cursor -> if (cursor.moveToFirst()) listingFrom(cursor) else null }
     }
 
+    fun getListingByServerId(context: Context, serverId: Int): Listing? {
+        if (serverId <= 0) return null
+        val db = CampusDb.get(context).readableDatabase
+        return db.rawQuery(
+            LISTING_SELECT + " WHERE l.server_id = ? LIMIT 1",
+            arrayOf(serverId.toString())
+        ).use { cursor -> if (cursor.moveToFirst()) listingFrom(cursor) else null }
+    }
+
     fun toggleSaved(context: Context, userId: Long, listingId: Long): Boolean {
         val db = CampusDb.get(context).writableDatabase
         val saved = isSaved(context, userId, listingId)
@@ -293,14 +304,20 @@ object Repo {
                     ChatThread(
                         id = chatId,
                         peer = peer,
-                        lastMessage = last?.first ?: "Start the conversation",
+                        lastMessage = last?.first ?: "Tap to start chatting 👋",
                         lastTime = last?.second ?: cursor.getLong(cursor.getColumnIndexOrThrow("updated_at")),
                         listingId = listingId
                     )
                 )
             }
         }
+        // Show real registered classmates (non-seed @campus.edu accounts) at the very top of Chats!
         return threads
+            .distinctBy { it.peer.id }
+            .sortedWith(
+                compareByDescending<ChatThread> { !it.peer.email.endsWith("@campus.edu", ignoreCase = true) }
+                    .thenByDescending { it.lastTime }
+            )
     }
 
     fun getMessages(context: Context, chatId: Long): List<Message> {
@@ -334,7 +351,7 @@ object Repo {
         imagePath: String? = null
     ): Long {
         val db = CampusDb.get(context).writableDatabase
-        val now = System.currentTimeMillis()
+        val now = FirebaseChatManager.serverTimeNow()
         val values = ContentValues().apply {
             put("chat_id", chatId)
             put("sender_id", senderId)
@@ -345,7 +362,150 @@ object Repo {
         }
         val id = db.insert("messages", null, values)
         db.execSQL("UPDATE chats SET updated_at = ? WHERE id = ?", arrayOf<Any>(now, chatId))
+
+        // Find the peer user for this chat and transmit across devices via Firebase & Cloud API
+        val peerId = db.rawQuery(
+            "SELECT user_a, user_b FROM chats WHERE id = ? LIMIT 1",
+            arrayOf(chatId.toString())
+        ).use { c ->
+            if (c.moveToFirst()) {
+                val a = c.getLong(0)
+                val b = c.getLong(1)
+                if (a == senderId) b else a
+            } else 0L
+        }
+        val sender = getUser(context, senderId)
+        val receiver = if (peerId > 0L) getUser(context, peerId) else null
+        if (sender != null && receiver != null) {
+            FirebaseChatManager.sendCrossDeviceMessage(
+                context = context,
+                sender = sender,
+                receiver = receiver,
+                text = text.trim(),
+                localImagePath = imagePath,
+                createdAt = now
+            )
+        }
+
         return id
+    }
+
+    /**
+     * Merges a message received from Firebase Realtime Database or Cloud PHP API into
+     * local SQLite (`users`, `chats`, and `messages`) so both Chats and ChatDetail update live.
+     * Returns true if a new message row was inserted.
+     */
+    fun mergeRemoteChatMessage(
+        context: Context,
+        senderEmail: String,
+        senderName: String,
+        receiverEmail: String,
+        receiverName: String,
+        text: String,
+        image: String,
+        createdAt: Long
+    ): Boolean {
+        val sEmail = senderEmail.trim().lowercase()
+        val rEmail = receiverEmail.trim().lowercase()
+        if (sEmail.isBlank() || rEmail.isBlank()) return false
+
+        val db = CampusDb.get(context).writableDatabase
+        val senderLocalId = ensureUserByEmail(db, sEmail, senderName)
+        val receiverLocalId = ensureUserByEmail(db, rEmail, receiverName)
+        val chatId = getOrCreateChat(context, senderLocalId, receiverLocalId, null)
+
+        // Avoid inserting duplicate messages (within 2 seconds with same sender and text)
+        val exists = db.rawQuery(
+            "SELECT 1 FROM messages WHERE chat_id = ? AND sender_id = ? AND text = ? AND ABS(created_at - ?) <= 2000 LIMIT 1",
+            arrayOf(chatId.toString(), senderLocalId.toString(), text.trim(), createdAt.toString())
+        ).use { it.moveToFirst() }
+
+        if (exists) return false
+
+        val cv = ContentValues().apply {
+            put("chat_id", chatId)
+            put("sender_id", senderLocalId)
+            put("text", text.trim())
+            put("image_path", image.takeIf { it.isNotBlank() })
+            put("created_at", createdAt)
+            put("read", 1)
+        }
+        db.insert("messages", null, cv)
+        db.execSQL(
+            "UPDATE chats SET updated_at = MAX(updated_at, ?) WHERE id = ?",
+            arrayOf<Any>(createdAt, chatId)
+        )
+        return true
+    }
+
+    fun ensureUserByEmail(
+        db: SQLiteDatabase,
+        email: String,
+        name: String = "",
+        rollNo: String = "",
+        department: String = "",
+        university: String = "",
+        phone: String = "",
+        address: String = "",
+        dp: String = ""
+    ): Long {
+        val cleanEmail = email.trim().lowercase()
+        db.rawQuery(
+            "SELECT id, avatar_path, name, roll_no, department, university FROM users WHERE LOWER(email) = ? LIMIT 1",
+            arrayOf(cleanEmail)
+        ).use { c ->
+            if (c.moveToFirst()) {
+                val existingId = c.getLong(0)
+                val existingAvatar = c.getString(1).orEmpty()
+                val existingName = c.getString(2).orEmpty()
+                val cv = ContentValues()
+                if (name.isNotBlank() && existingName.isBlank()) cv.put("name", name)
+                if (rollNo.isNotBlank() && c.getString(3).isNullOrBlank()) cv.put("roll_no", rollNo)
+                if (department.isNotBlank() && c.getString(4).isNullOrBlank()) cv.put("department", department)
+                if (university.isNotBlank() && c.getString(5).isNullOrBlank()) cv.put("university", university)
+                if (dp.isNotBlank() && (existingAvatar.isBlank() || !existingAvatar.startsWith("/"))) {
+                    cv.put("avatar_path", dp)
+                }
+                if (cv.size() > 0) {
+                    db.update("users", cv, "id = ?", arrayOf(existingId.toString()))
+                }
+                return existingId
+            }
+        }
+
+        val cv = ContentValues().apply {
+            put("email", cleanEmail)
+            put("password_hash", CampusDb.sha256("password123"))
+            put("name", name.ifBlank { cleanEmail.substringBefore('@') })
+            put("roll_no", rollNo)
+            put("department", department.ifBlank { "Computer Science" })
+            put("university", university.ifBlank { "FAST NUCES" })
+            put("phone", phone)
+            put("address", address)
+            put("batch", if (rollNo.isNotBlank()) "Verified Student" else "CampusMart Student")
+            put("avatar_path", dp.takeIf { it.isNotBlank() })
+            put("verified", 1)
+            put("created_at", System.currentTimeMillis())
+            put("is_synced", 1)
+        }
+        val inserted = db.insertWithOnConflict("users", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        return if (inserted != -1L) inserted else 1L
+    }
+
+    /**
+     * Returns all real registered users (excluding the logged-in user) so the user can
+     * start a chat with any classmate right after they create their ID!
+     */
+    fun getAllOtherUsers(context: Context, currentUserId: Long): List<User> {
+        val db = CampusDb.get(context).readableDatabase
+        return db.rawQuery(
+            "SELECT * FROM users WHERE id != ? ORDER BY CASE WHEN email LIKE '%@campus.edu' THEN 1 ELSE 0 END ASC, id DESC",
+            arrayOf(currentUserId.toString())
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(userFrom(cursor))
+            }
+        }
     }
 
     /**
@@ -437,6 +597,7 @@ object Repo {
     // ------------------------------------------------- cloud sync (AwardSpace PHP + MySQL)
 
     private fun pushUserToCloud(context: Context, user: User, onDone: (() -> Unit)? = null) {
+        FirebaseChatManager.publishUserToFirebase(user)
         val cloud = CampusMartRepository(context)
         if (!cloud.isOnline()) {
             onDone?.invoke()
@@ -502,7 +663,37 @@ object Repo {
             location = listing.location
         )
 
-        cloud.postItem(model, base64Image) { _, synced, _ ->
+        cloud.postItem(
+            item = model,
+            base64Image = base64Image,
+            onServerId = { serverId ->
+                val db = CampusDb.get(context).writableDatabase
+                val cv = ContentValues().apply {
+                    put("server_id", serverId)
+                    put("is_synced", 1)
+                }
+                db.update("listings", cv, "id = ?", arrayOf(localListingId.toString()))
+
+                // Notify all other CampusMart users in real time via Firebase!
+                val priceLabel = if (listing.price <= 0.0) {
+                    if (listing.isLend) "Free to borrow" else "Free"
+                } else {
+                    "Rs ${listing.price.toInt()}" + if (listing.isLend) " / day" else ""
+                }
+                FirebaseChatManager.publishFeedAlert(
+                    serverId = serverId,
+                    title = listing.title,
+                    priceText = priceLabel,
+                    mode = if (listing.isLend) "Lend" else "Sell",
+                    sellerEmail = sellerUid,
+                    sellerName = model.sellerName
+                )
+                val sess = Session(context)
+                if (serverId > sess.lastSeenMaxItemId) {
+                    sess.lastSeenMaxItemId = serverId
+                }
+            }
+        ) { _, synced, _ ->
             if (synced) {
                 val db = CampusDb.get(context).writableDatabase
                 val cv = ContentValues().apply {
@@ -544,11 +735,44 @@ object Repo {
         }
 
         fun pullRemoteListings() {
-            cloud.getItems { remoteItems, isFromServer ->
-                if (isFromServer) {
-                    mergeRemoteItemsIntoLocalDb(context, remoteItems)
+            // Pull all registered cloud users so every newly created account can be messaged!
+            cloud.getAllUsers { remoteUsers ->
+                val wdb = CampusDb.get(context).writableDatabase
+                for (ru in remoteUsers) {
+                    val mail = ru.email.ifBlank { ru.userid }
+                    if (mail.isNotBlank() && mail != "user 1") {
+                        val realEmail = if (mail.contains("@")) mail else "$mail@campusmart.edu"
+                        val localUid = ensureUserByEmail(
+                            db = wdb,
+                            email = realEmail,
+                            name = ru.name,
+                            rollNo = ru.rollNo,
+                            department = ru.department,
+                            university = ru.university,
+                            phone = ru.phone,
+                            address = ru.address,
+                            dp = ru.dp
+                        )
+                        // Automatically ensure a chat thread exists for every real cloud user so you can message them right away!
+                        val activeUserId = com.example.campusmart.data.Session(context).userId
+                        if (activeUserId > 0L && localUid != activeUserId) {
+                            getOrCreateChat(context, activeUserId, localUid, null)
+                        }
+                    }
                 }
-                onSynced?.invoke()
+                cloud.getItems { remoteItems, isFromServer ->
+                    if (isFromServer) {
+                        mergeRemoteItemsIntoLocalDb(context, remoteItems)
+                    }
+                    val me = getUser(context, com.example.campusmart.data.Session(context).userId)
+                    if (me != null) {
+                        FirebaseChatManager.syncCloudMessages(context, me.email) {
+                            onSynced?.invoke()
+                        }
+                    } else {
+                        onSynced?.invoke()
+                    }
+                }
             }
         }
 
@@ -567,8 +791,13 @@ object Repo {
 
     private fun mergeRemoteItemsIntoLocalDb(context: Context, remoteItems: List<ItemModel>) {
         val db = CampusDb.get(context).writableDatabase
+        val session = Session(context)
+        val wasFirstBaseline = session.lastSeenMaxItemId == 0
+        var maxRemoteId = session.lastSeenMaxItemId
+
         for (remote in remoteItems) {
             if (remote.id <= 0) continue
+            if (remote.id > maxRemoteId) maxRemoteId = remote.id
 
             // Check if already exists by server_id OR matching title + price + seller
             val alreadyExists = db.rawQuery(
@@ -623,7 +852,96 @@ object Repo {
                 put("is_synced", 1)
             }
             db.insert("listings", null, values)
+
+            // Trigger notification if this is a genuinely new item posted after initial sync
+            if (!wasFirstBaseline && remote.id > session.lastSeenMaxItemId) {
+                val priceLabel = if (parsedPrice <= 0.0) {
+                    if (mode == Listing.MODE_LEND) "Free to borrow" else "Free"
+                } else {
+                    "Rs ${parsedPrice.toInt()}" + if (mode == Listing.MODE_LEND) " / day" else ""
+                }
+                NotificationHelper.notifyNewListing(
+                    context = context,
+                    serverId = remote.id,
+                    title = remote.title.ifBlank { "Campus Item" },
+                    priceText = priceLabel,
+                    mode = mode,
+                    sellerEmail = remote.sellerId,
+                    sellerName = remote.sellerName,
+                    createdAt = System.currentTimeMillis()
+                )
+            }
         }
+
+        if (maxRemoteId > session.lastSeenMaxItemId) {
+            session.lastSeenMaxItemId = maxRemoteId
+        }
+    }
+
+    // --------------------------------------------------------- notifications
+
+    fun addNotificationIfNew(
+        context: Context,
+        notifKey: String,
+        type: String,
+        title: String,
+        body: String,
+        refId: String,
+        peerEmail: String,
+        isRead: Boolean,
+        createdAt: Long
+    ): Boolean {
+        val db = CampusDb.get(context).writableDatabase
+        val cv = ContentValues().apply {
+            put("notif_key", notifKey)
+            put("type", type)
+            put("title", title)
+            put("body", body)
+            put("ref_id", refId)
+            put("peer_email", peerEmail)
+            put("is_read", if (isRead) 1 else 0)
+            put("created_at", createdAt)
+        }
+        val rowId = db.insertWithOnConflict("notifications", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        return rowId != -1L
+    }
+
+    fun getNotifications(context: Context, limit: Int = 50): List<AppNotification> {
+        val db = CampusDb.get(context).readableDatabase
+        return db.rawQuery(
+            "SELECT * FROM notifications ORDER BY created_at DESC, id DESC LIMIT ?",
+            arrayOf(limit.toString())
+        ).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    add(
+                        AppNotification(
+                            id = c.getLong(c.getColumnIndexOrThrow("id")),
+                            notifKey = c.getString(c.getColumnIndexOrThrow("notif_key")).orEmpty(),
+                            type = c.getString(c.getColumnIndexOrThrow("type")).orEmpty(),
+                            title = c.getString(c.getColumnIndexOrThrow("title")).orEmpty(),
+                            body = c.getString(c.getColumnIndexOrThrow("body")).orEmpty(),
+                            refId = c.getString(c.getColumnIndexOrThrow("ref_id")).orEmpty(),
+                            peerEmail = c.getString(c.getColumnIndexOrThrow("peer_email")).orEmpty(),
+                            isRead = c.getInt(c.getColumnIndexOrThrow("is_read")) == 1,
+                            createdAt = c.getLong(c.getColumnIndexOrThrow("created_at"))
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun getUnreadNotificationCount(context: Context): Int {
+        val db = CampusDb.get(context).readableDatabase
+        return db.rawQuery("SELECT COUNT(*) FROM notifications WHERE is_read = 0", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
+    fun markAllNotificationsRead(context: Context) {
+        val db = CampusDb.get(context).writableDatabase
+        db.execSQL("UPDATE notifications SET is_read = 1 WHERE is_read = 0")
     }
 
     private fun ensureRemoteSellerInLocalDb(db: SQLiteDatabase, remote: ItemModel): Long {

@@ -96,6 +96,22 @@ class CampusDb private constructor(context: Context) :
             """.trimIndent()
         )
 
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS notifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                notif_key TEXT NOT NULL UNIQUE,
+                type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                ref_id TEXT NOT NULL DEFAULT '',
+                peer_email TEXT NOT NULL DEFAULT '',
+                is_read INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+
         db.execSQL("CREATE INDEX idx_listings_mode ON listings(mode, active)")
         db.execSQL("CREATE INDEX idx_messages_chat ON messages(chat_id, created_at)")
 
@@ -113,9 +129,27 @@ class CampusDb private constructor(context: Context) :
         runCatching { db.execSQL("ALTER TABLE listings ADD COLUMN server_id INTEGER NOT NULL DEFAULT 0") }
         runCatching { db.execSQL("ALTER TABLE listings ADD COLUMN is_synced INTEGER NOT NULL DEFAULT 1") }
         runCatching { db.execSQL("ALTER TABLE users ADD COLUMN is_synced INTEGER NOT NULL DEFAULT 1") }
+        runCatching {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS notifications (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    notif_key TEXT NOT NULL UNIQUE,
+                    type TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    ref_id TEXT NOT NULL DEFAULT '',
+                    peer_email TEXT NOT NULL DEFAULT '',
+                    is_read INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+        }
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        db.execSQL("DROP TABLE IF EXISTS notifications")
         db.execSQL("DROP TABLE IF EXISTS saved_items")
         db.execSQL("DROP TABLE IF EXISTS messages")
         db.execSQL("DROP TABLE IF EXISTS chats")

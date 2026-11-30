@@ -65,3 +65,20 @@ data class Message(
     val imagePath: String?,
     val createdAt: Long
 )
+
+data class AppNotification(
+    val id: Long,
+    val notifKey: String,
+    val type: String, // "MESSAGE" or "ITEM"
+    val title: String,
+    val body: String,
+    val refId: String,
+    val peerEmail: String,
+    val isRead: Boolean,
+    val createdAt: Long
+) {
+    companion object {
+        const val TYPE_MESSAGE = "MESSAGE"
+        const val TYPE_ITEM = "ITEM"
+    }
+}
