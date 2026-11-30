@@ -3,43 +3,48 @@ package com.example.campusmart
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
-import androidx.activity.enableEdgeToEdge
-import androidx.appcompat.app.AppCompatActivity
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
+import android.widget.TextView
+import com.example.campusmart.data.Listing
+import com.example.campusmart.data.Repo
+import com.example.campusmart.ui.BaseActivity
+import com.example.campusmart.ui.Ui
 
-class Home : AppCompatActivity() {
+class Home : BaseActivity() {
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        setContentView(R.layout.activity_home)
-        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.main)) { v, insets ->
-            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            v.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom)
-            insets
-        }
+        setScreenLayout(R.layout.activity_home)
+        if (!requireLogin()) return
+
+        val user = currentUser()
+        findViewById<TextView>(R.id.tvLocation).text =
+            user?.university?.takeIf { it.isNotBlank() } ?: "Your campus"
+
+        Repo.ensureDemoChats(this, session.userId)
+
+        val forSale = Repo.searchListings(this, mode = Listing.MODE_SELL, limit = 2)
+        val toLend = Repo.searchListings(this, mode = Listing.MODE_LEND, limit = 2)
+
+        Ui.bindListingCard(findViewById(R.id.cardBuySell1), forSale.getOrNull(0)) { openItem(it.id) }
+        Ui.bindListingCard(findViewById(R.id.cardBuySell2), forSale.getOrNull(1)) { openItem(it.id) }
+        Ui.bindListingCard(findViewById(R.id.cardBorrowLend1), toLend.getOrNull(0)) { openItem(it.id) }
+        Ui.bindListingCard(findViewById(R.id.cardBorrowLend2), toLend.getOrNull(1)) { openItem(it.id) }
 
         findViewById<View>(R.id.layoutSearch).setOnClickListener { open(Search::class.java) }
-        findViewById<View>(R.id.tvSeeBuySell).setOnClickListener { open(BuySell::class.java) }
+        findViewById<View>(R.id.tvSeeBuySell).setOnClickListener { open(Marketplace::class.java) }
         findViewById<View>(R.id.tvSeeBorrowLend).setOnClickListener { open(BorrowLend::class.java) }
 
-        findViewById<View>(R.id.cardBuy).setOnClickListener { open(BuySell::class.java) }
+        findViewById<View>(R.id.cardBuy).setOnClickListener { open(Marketplace::class.java) }
         findViewById<View>(R.id.cardSell).setOnClickListener { open(ListItem::class.java) }
         findViewById<View>(R.id.cardBorrow).setOnClickListener { open(BorrowLend::class.java) }
-        findViewById<View>(R.id.cardLend).setOnClickListener { open(ListItem::class.java) }
+        findViewById<View>(R.id.cardLend).setOnClickListener {
+            open(ListItem::class.java) { it.putExtra(ListItem.EXTRA_MODE, Listing.MODE_LEND) }
+        }
 
-        findViewById<View>(R.id.cardBuySell1).setOnClickListener { open(ItemDetails::class.java) }
-        findViewById<View>(R.id.cardBuySell2).setOnClickListener { open(ItemDetails::class.java) }
-        findViewById<View>(R.id.cardBorrowLend1).setOnClickListener { open(ItemDetails::class.java) }
-        findViewById<View>(R.id.cardBorrowLend2).setOnClickListener { open(ItemDetails::class.java) }
-
-        findViewById<View>(R.id.navMarket).setOnClickListener { open(Marketplace::class.java) }
-        findViewById<View>(R.id.navSell).setOnClickListener { open(ListItem::class.java) }
-        findViewById<View>(R.id.navChat).setOnClickListener { open(Chats::class.java) }
-        findViewById<View>(R.id.navProfile).setOnClickListener { open(MyProfile::class.java) }
+        wireBottomNav()
     }
 
-    private fun open(cls: Class<*>) {
-        startActivity(Intent(this, cls))
+    private fun openItem(id: Long) {
+        startActivity(Intent(this, ItemDetails::class.java).putExtra(ItemDetails.EXTRA_ID, id))
     }
 }
